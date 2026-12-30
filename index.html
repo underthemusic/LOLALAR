@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>LOLA 🌷</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #000;
+    height: 100vh;
+    display: grid;
+    place-items: center;
+    overflow: hidden;
+  }
+  canvas {
+    width: min(100vw, 147.06vh);
+    height: auto;
+    image-rendering: pixelated;
+    display: block;
+  }
+</style>
+</head>
+<body>
+<canvas id="c" width="200" height="136"></canvas>
+<script>
+const W = 200, H = 136;
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const img = ctx.createImageData(W, H);
+const buf = new Float32Array(W * H * 3);
+
+// deterministic random, so the rain is the same every visit
+function mulberry32(seed) {
+  return function () {
+    seed |= 0; seed = seed + 0x6D2B79F5 | 0;
+    let t = Math.imul(seed ^ seed >>> 15, 1 | seed);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+const rand = mulberry32(7);
+const GRAIN = new Float32Array(W * H);
+for (let i = 0; i < W * H; i++) GRAIN[i] = 0.93 + rand() * 0.11;
+
+const clamp01 = x => Math.max(0, Math.min(1, x));
+function smooth(a, b, x) {
+  x = clamp01((x - a) / (b - a));
+  return x * x * (3 - 2 * x);
+}
+function put(x, y, r, g, b, a = 1) {
+  if (x < 0 || x >= W || y < 0 || y >= H) return;
+  const i = (y * W + x) * 3;
+  buf[i]     = buf[i]     * (1 - a) + Math.min(1, r) * a;
+  buf[i + 1] = buf[i + 1] * (1 - a) + Math.min(1, g) * a;
+  buf[i + 2] = buf[i + 2] * (1 - a) + Math.min(1, b) * a;
+}
+
+// one pointed petal / leaf, shaded like a little cup
+function petal(cx, cy, rx, ry, angleDeg, color, alpha = 1) {
+  const r = Math.ceil(Math.max(rx, ry) + 3);
+  const a = angleDeg * Math.PI / 180, ca = Math.cos(a), sa = Math.sin(a);
+  for (let y = Math.max(0, Math.floor(cy - r)); y < Math.min(H, cy + r + 1); y++) {
+    for (let x = Math.max(0, Math.floor(cx - r)); x < Math.min(W, cx + r + 1); x++) {
+      const dx = x - cx, dy = y - cy;
+      const u = (dx * ca + dy * sa) / rx;
+      const v = (-dx * sa + dy * ca) / ry;
+      if (Math.abs(v) >= 1) continue;
+      let width = Math.pow(Math.max(0, 1 - v * v), 0.36);
+      width *= 1 - 0.22 * Math.pow(Math.max(0, -v), 2);
+      if (Math.abs(u) >= width) continue;
+      const edge = Math.abs(u) / Math.max(width, 1e-6);
+      let shade = 1.14 - 0.48 * edge * edge - 0.10 * Math.max(0, v);
+      shade -= 0.07 * Math.exp(-Math.pow(u * 5.5, 2));
+      if (edge > 0.93) shade *= 0.70;
+      put(x, y, color[0] * shade, color[1] * shade, color[2] * shade, alpha);
+    }
+  }
+}
+
+function ellipse(cx, cy, rx, ry, angleDeg, color, alpha = 1) {
+  const r = Math.ceil(Math.max(rx, ry) + 3);
+  const a = angleDeg * Math.PI / 180, ca = Math.cos(a), sa = Math.sin(a);
+  for (let y = Math.max(0, Math.floor(cy - r)); y < Math.min(H, cy + r + 1); y++) {
+    for (let x = Math.max(0, Math.floor(cx - r)); x < Math.min(W, cx + r + 1); x++) {
+      const dx = x - cx, dy = y - cy;
+      const u = (dx * ca + dy * sa) / rx;
+      const v = (-dx * sa + dy * ca) / ry;
+      const d = u * u + v * v;
+      if (d >= 1) continue;
+      const shade = 1.08 - 0.35 * d - 0.12 * u;
+      put(x, y, color[0] * shade, color[1] * shade, color[2] * shade, alpha);
+    }
+  }
+}
+
+function polygon(pts) {
+  const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+  const x0 = Math.max(0, Math.floor(Math.min(...xs))), x1 = Math.min(W, Math.max(...xs) + 1);
+  const y0 = Math.max(0, Math.floor(Math.min(...ys))), y1 = Math.min(H, Math.max(...ys) + 1);
+  for (let y = y0; y < y1; y++) {
+    for (let x = x0; x < x1; x++) {
+      let inside = false;
+      for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+        const [ax, ay] = pts[i], [bx, by] = pts[j];
+        if ((ay > y) !== (by > y) && x < (bx - ax) * (y - ay) / (by - ay) + ax) inside = !inside;
+      }
+      if (!inside) continue;
+      const stripe = 0.92 + 0.08 * Math.sin((x + y * 1.7) / 7);
+      const side = 1 - 0.38 * Math.abs(x - 101) / 62;
+      const fold = 0.88 + 0.12 * Math.sin((x - 101) / 3.2);
+      const s = stripe * side * fold;
+      put(x, y, 0.66 * s, 0.71 * s, 0.65 * s);
+    }
+  }
+}
+
+// --------------------------------------------------------------- scene
+const PINK = [0.90, 0.58, 0.62], ROSE = [0.84, 0.42, 0.46];
+const YELLOW = [0.96, 0.74, 0.24], CREAM = [0.93, 0.88, 0.74];
+const PURPLE = [0.66, 0.55, 0.82], LILAC = [0.78, 0.68, 0.90];
+const ORANGE = [0.93, 0.52, 0.27], PEACH = [0.96, 0.66, 0.47];
+const LEAF = [0.30, 0.55, 0.32], LEAF_D = [0.18, 0.40, 0.24];
+
+// x, y, radius, colour: 15 tulips in a dome
+const TULIPS = [
+  [82, 30, 15, PINK],   [102, 27, 16, YELLOW], [122, 30, 15, CREAM],
+  [62, 46, 16, ORANGE], [82, 44, 16, PURPLE],  [102, 42, 16, PEACH],
+  [122, 44, 16, PINK],  [142, 47, 15, ROSE],
+  [72, 63, 16, ROSE],   [92, 61, 17, LILAC],   [112, 61, 16, YELLOW],
+  [132, 64, 16, PINK],
+  [84, 79, 15, PURPLE], [104, 78, 16, ORANGE], [124, 79, 15, CREAM]
+];
+const FILLER = [[70,55],[94,52],[116,53],[136,58],[80,71],[106,70],[126,72],[96,34]];
+const SPARKS = [[66,48],[104,36],[132,56],[88,66],[148,38],[54,62]];
+const scale = (c, k) => [c[0] * k, c[1] * k, c[2] * k];
+
+function tulip(cx, cy, r, color, openness, grow) {
+  r *= 0.72 + 0.28 * grow;
+  cy += (1 - grow) * 6;
+  const o = openness;
+  petal(cx, cy - r * 0.24, r * 0.48, r * 0.86, 0, scale(color, 0.90));
+  petal(cx - r * (0.40 + 0.10 * o), cy - r * 0.18, r * 0.48, r * 0.90, -13 - 9 * o, scale(color, 0.78));
+  petal(cx + r * (0.40 + 0.10 * o), cy - r * 0.18, r * 0.48, r * 0.90,  13 + 9 * o, scale(color, 0.83));
+  if (o > 0.15) {
+    ellipse(cx, cy - r * 0.60, r * 0.34 * o, r * 0.19 * o, 0,
+      [color[0] * 0.45 + 0.16, color[1] * 0.45 + 0.11, color[2] * 0.45 + 0.04], 0.55);
+  }
+  petal(cx - r * (0.44 + 0.12 * o), cy + r * 0.06, r * 0.46, r * 0.84, -18 - 10 * o, scale(color, 0.97));
+  petal(cx + r * (0.44 + 0.12 * o), cy + r * 0.06, r * 0.46, r * 0.84,  18 + 10 * o, color);
+  petal(cx, cy + r * 0.34, r * 0.58, r * 0.70, 0, scale(color, 1.06));
+}
+
+function wrapping(front) {
+  polygon(front
+    ? [[58,80],[84,90],[103,94],[128,86],[148,70],[132,92],[114,108],[101,118],[88,108],[70,92]]
+    : [[44,54],[72,66],[101,78],[132,64],[160,48],[134,92],[114,108],[101,118],[88,108],[68,90]]);
+}
+
+function bow(cx = 102, cy = 114) {
+  const pink = [0.88, 0.60, 0.58];
+  petal(cx - 8, cy - 2, 5, 10, -58, pink);
+  petal(cx + 8, cy - 2, 5, 10, 58, scale(pink, 0.95));
+  petal(cx - 5, cy + 7, 3.6, 8, -16, scale(pink, 0.90));
+  petal(cx + 5, cy + 7, 3.6, 8, 16, scale(pink, 0.85));
+  ellipse(cx, cy, 4, 4, 0, scale(pink, 1.05));
+}
+
+function rainbow(alpha) {
+  if (alpha <= 0) return;
+  const bands = [[0.95,0.35,0.30],[0.97,0.60,0.25],[0.97,0.85,0.35],
+                 [0.45,0.80,0.45],[0.35,0.60,0.95],[0.60,0.45,0.90]];
+  for (let y = 0; y < 76; y++) {
+    for (let x = 0; x < W; x++) {
+      const d = Math.hypot(x - 101, (y - 72) * 1.05);
+      const i = Math.floor((69 - d) / 2);
+      if (i >= 0 && i < bands.length) {
+        const c = bands[i];
+        put(x, y, c[0], c[1], c[2], 0.55 * alpha);
+      }
+      const glow = Math.max(0, 1 - Math.abs(d - 63) / 14) * alpha;
+      if (glow > 0) {
+        const k = (y * W + x) * 3;
+        buf[k] += 0.10 * glow; buf[k + 1] += 0.08 * glow; buf[k + 2] += 0.04 * glow;
+      }
+    }
+  }
+}
+
+// ---------------------------------------------------------------- rain
+const DROPS = 170, SPEED = 330, WATER = [0.45, 0.68, 0.95];
+const FALLS = [], WHERE = [], GROUND = [];
+for (let i = 0; i < DROPS; i++) {
+  FALLS.push(0.01 + rand() * 2.24);
+  WHERE.push(14 + rand() * 172);
+  GROUND.push(112 + rand() * 9);
+}
+FALLS.sort((a, b) => a - b);
+
+function rain(t) {
+  // thin streaks come down fast; each ends in a splash
+  for (let i = 0; i < DROPS; i++) {
+    const r = (t - FALLS[i]) * SPEED;
+    if (r <= 0) continue;
+    const end = GROUND[i], col = Math.floor(WHERE[i]);
+    for (let k = Math.max(0, Math.floor(r) - 13); k < Math.min(r, end); k++) {
+      put(col, k, WATER[0], WATER[1], WATER[2], clamp01((k - r + 14) / 14) * 0.8);
+    }
+    const p = (r - end) / SPEED / 0.28;
+    if (p > 0 && p < 1) {
+      for (const [dx, dy] of [[-2,-1],[-1,-2],[1,-2],[2,-1]]) {
+        put(Math.floor(col + dx * p), Math.floor(end + dy * p),
+            WATER[0], WATER[1], WATER[2], 0.7);
+      }
+    }
+  }
+}
+
+function sunshine(t, alpha) {
+  if (alpha <= 0) return;
+  SPARKS.forEach(([x, y], i) => {
+    const s = alpha * (0.55 + 0.45 * Math.sin(t * 5 + i * 1.7));
+    if (s <= 0.1) return;
+    const n = Math.floor(2 + 3 * s);
+    for (let d = -n; d <= n; d++) {
+      const f = (1 - Math.abs(d) / (n + 1)) * s;
+      put(x + d, y, 1, 1, 1, f);
+      put(x, y + d, 1, 1, 1, f);
+    }
+  });
+  // 11 petals drifting down
+  for (let i = 0; i < 11; i++) {
+    const x = 48 + (i * 37) % 108 + 6 * Math.sin(t + i);
+    const y = 34 + ((t * 9 + i * 23) % 82);
+    petal(x, y, 2.6, 4.2, 40 * Math.sin(t * 2 + i), PINK, 0.85);
+  }
+}
+
+function frame(t) {
+  t %= 12;
+  buf.fill(0);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const glow = Math.max(0, 1 - Math.hypot(x - 101, y - 62) / 105);
+      const k = (y * W + x) * 3, g = glow * glow;
+      buf[k] = 0.16 * g; buf[k + 1] = 0.11 * g; buf[k + 2] = 0.05 * g;
+    }
+  }
+
+  const grow = smooth(1.6, 4.0, t);
+  const openness = smooth(3.2, 5.6, t) * (1 - smooth(9.6, 11.6, t));
+
+  rainbow(smooth(3.0, 5.0, t) * (1 - smooth(10.0, 11.8, t)));
+  wrapping(false);
+  for (const [x, y, ang] of [[56,60,-42],[68,74,-26],[146,58,42],[136,74,26],[101,86,0]]) {
+    petal(x, y, 4.5, 14, ang, ang ? LEAF : LEAF_D);
+  }
+  for (const [x, y, r, c] of TULIPS) tulip(x, y, r, c, openness, grow);
+  for (const [x, y] of FILLER) {
+    for (let k = 0; k < 5; k++) {
+      const a = k * Math.PI * 2 / 5;
+      ellipse(x + 2 * Math.cos(a), y + 2 * Math.sin(a), 1.7, 1.7, 0, [0.96, 0.94, 0.88]);
+    }
+    ellipse(x, y, 1.2, 1.2, 0, YELLOW);
+  }
+  wrapping(true);
+  bow();
+  rain(t);
+  sunshine(t, smooth(4.6, 6.0, t) * (1 - smooth(9.4, 11.0, t)));
+
+  for (let i = 0; i < W * H; i++) {
+    img.data[i * 4]     = Math.min(255, buf[i * 3]     * GRAIN[i] * 255);
+    img.data[i * 4 + 1] = Math.min(255, buf[i * 3 + 1] * GRAIN[i] * 255);
+    img.data[i * 4 + 2] = Math.min(255, buf[i * 3 + 2] * GRAIN[i] * 255);
+    img.data[i * 4 + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+}
+
+const start = performance.now();
+function loop(now) {
+  frame((now - start) / 1000);
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
